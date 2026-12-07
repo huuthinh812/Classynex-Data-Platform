@@ -1,0 +1,8 @@
+.env
+__pycache__/
+*.pyc
+*.egg-info/
+airflow/logs/*
+!airflow/logs/.gitkeep
+.venv/
+.DS_Store

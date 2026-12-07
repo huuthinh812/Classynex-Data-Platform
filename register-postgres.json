@@ -1,0 +1,17 @@
+{
+  "name": "my-postgres-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "database.hostname": "postgres",
+    "database.port": "5432",
+    "database.user": "postgres",
+    "database.password": "13785800",
+    "database.dbname": "lms_db",
+    "database.server.name": "pg_server",
+    "plugin.name": "pgoutput",
+    "topic.prefix": "dbserver1",
+    "slot.name": "debezium_slot",
+    "publication.name": "db_pub",
+    "snapshot.mode": "initial"
+  }
+}
