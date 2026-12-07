@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Classynex Dashboard</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --page: #f9f9f9;
+    --surface-1: #ffffff;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --grid: #e7e7e7;
+    --axis: #c2c2c2;
+    --border: rgba(11,11,11,0.10);
+    --good-text: #006c10;
+    --critical: #dc3c3d;
+    --series-1: #257de0;
+    --series-2: #f47230;
+    --series-3: #00b894;
+    --wash: rgba(37,125,224,0.10);
+    --track: #cce3fd;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --page: #0b0b0b;
+      --surface-1: #191919;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --grid: #303030;
+      --axis: #474747;
+      --border: rgba(255,255,255,0.10);
+      --good-text: #53c556;
+      --series-1: #338ced;
+      --series-2: #e76624;
+      --series-3: #00a888;
+      --wash: rgba(51,140,237,0.12);
+      --track: #0e3d7e;
+    }
+  }
+  :root[data-theme="dark"] .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface-1: #191919;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255,255,255,0.10);
+    --good-text: #53c556;
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
+    --wash: rgba(51,140,237,0.12);
+    --track: #0e3d7e;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  .viz-root {
+    min-height: 100vh;
+    background: var(--page);
+    color: var(--text-primary);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.4;
+    padding: 24px;
+  }
+  .wrap { max-width: 1280px; margin: 0 auto; display: grid; gap: 16px; }
+
+  header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  header h1 { font-size: 20px; font-weight: 600; margin: 0; }
+  header .sub { color: var(--text-secondary); }
+  header .spacer { flex: 1; }
+  .status { display: inline-flex; align-items: center; gap: 8px; color: var(--text-secondary); }
+  .status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-secondary); }
+  .status.ok .dot { background: #0aac23; }
+  .status.err .dot { background: var(--critical); }
+  button, select {
+    font: inherit; color: var(--text-primary); background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; cursor: pointer;
+  }
+
+  .card {
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px 20px;
+  }
+  .card h2 { font-size: 15px; font-weight: 600; margin: 0; }
+  .card .desc { color: var(--text-secondary); margin: 2px 0 12px; font-size: 13px; }
+  .card-head { display: flex; align-items: flex-start; gap: 12px; }
+  .card-head > div { flex: 1; }
+
+  .kpis { display: grid; grid-template-columns: 1.4fr repeat(5, 1fr); gap: 16px; }
+  .tile .label { color: var(--text-secondary); font-size: 13px; }
+  .tile .value { font-size: 28px; font-weight: 600; margin-top: 4px; }
+  .tile.hero .value { font-size: 48px; line-height: 1.1; }
+  .tile .delta { font-size: 13px; color: var(--text-secondary); margin-top: 4px; }
+  .tile .delta.up { color: var(--good-text); }
+
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 960px) {
+    .kpis { grid-template-columns: repeat(2, 1fr); }
+    .tile.hero { grid-column: 1 / -1; }
+    .grid-2 { grid-template-columns: 1fr; }
+  }
+
+  /* Line chart */
+  .line-box { position: relative; height: 240px; }
+  .line-box svg { display: block; width: 100%; height: 100%; }
+  .tick { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+  /* Horizontal bars */
+  .hbars { display: grid; grid-template-columns: minmax(90px, 38%) 1fr; row-gap: 6px; column-gap: 12px; align-items: center; }
+  .hbars .name { color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+  .hbars .name small { color: var(--text-secondary); }
+  .hbars .lane { height: 24px; cursor: default; padding-right: 64px; }
+  .hbars .track { position: relative; height: 100%; display: flex; align-items: center; }
+  .hbars .bar { height: 16px; background: var(--series-1); border-radius: 0 4px 4px 0; min-width: 2px; }
+  .hbars .val { position: absolute; top: 50%; transform: translateY(-50%); padding-left: 8px; color: var(--text-primary); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .hbars .lane:hover .bar { filter: brightness(1.08); }
+
+  /* Segmented bar */
+  .seg { display: flex; gap: 2px; height: 28px; margin: 8px 0 12px; }
+  .seg .part {
+    border-radius: 4px; display: flex; align-items: center; padding-left: 8px;
+    color: #ffffff; font-size: 12px; font-weight: 600; overflow: visible; white-space: nowrap; min-width: 0;
+  }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 20px; color: var(--text-secondary); font-size: 13px; }
+  .legend .key { display: inline-flex; align-items: center; gap: 6px; }
+  .legend .sw { width: 10px; height: 10px; border-radius: 3px; }
+  .legend b { color: var(--text-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; font-weight: 600; color: var(--text-secondary); padding: 6px 8px; border-bottom: 1px solid var(--grid); }
+  td { padding: 7px 8px; border-bottom: 1px solid var(--grid); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr:last-child td { border-bottom: none; }
+
+  details { margin-top: 10px; }
+  summary { color: var(--text-secondary); cursor: pointer; font-size: 13px; }
+  .empty { color: var(--text-secondary); padding: 24px 0; text-align: center; }
+
+  #tooltip {
+    position: fixed; pointer-events: none; z-index: 10; display: none;
+    background: var(--surface-1); color: var(--text-primary);
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.12); font-size: 12px; min-width: 120px;
+  }
+  #tooltip .t { color: var(--text-secondary); margin-bottom: 2px; }
+  #tooltip .v { font-weight: 600; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Classynex</h1>
+        <div class="sub">Dữ liệu LMS trực tiếp từ ClickHouse (Postgres → Debezium → Kafka → ClickHouse)</div>
+      </div>
+      <div class="spacer"></div>
+      <span class="status" id="status"><span class="dot"></span><span id="status-text">Đang kết nối…</span></span>
+      <select id="refresh" aria-label="Chu kỳ làm mới">
+        <option value="5000">Làm mới 5 giây</option>
+        <option value="15000">Làm mới 15 giây</option>
+        <option value="60000">Làm mới 1 phút</option>
+        <option value="0">Tạm dừng</option>
+      </select>
+      <button id="theme" type="button">Đổi giao diện sáng/tối</button>
+    </header>
+
+    <section class="kpis">
+      <div class="card tile hero">
+        <div class="label">Doanh thu ghi nhận</div>
+        <div class="value" id="k-revenue">–</div>
+        <div class="delta" id="k-payments"></div>
+      </div>
+      <div class="card tile"><div class="label">Học viên</div><div class="value" id="k-students">–</div><div class="delta" id="k-students-delta"></div></div>
+      <div class="card tile"><div class="label">Lượt đăng ký</div><div class="value" id="k-enrollments">–</div><div class="delta" id="k-courses"></div></div>
+      <div class="card tile"><div class="label">Bài học hoàn thành</div><div class="value" id="k-lessons">–</div></div>
+      <div class="card tile"><div class="label">Tỷ lệ thi đạt</div><div class="value" id="k-passrate">–</div><div class="delta" id="k-exams"></div></div>
+      <div class="card tile"><div class="label">Chứng chỉ đã cấp</div><div class="value" id="k-certs">–</div></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Học viên mới mỗi phút</h2>
+          <div class="desc">Số tài khoản học viên được tạo, theo giờ trình duyệt của bạn</div>
+        </div>
+        <select id="window" aria-label="Khoảng thời gian">
+          <option value="30">30 phút qua</option>
+          <option value="60" selected>60 phút qua</option>
+          <option value="180">3 giờ qua</option>
+          <option value="720">12 giờ qua</option>
+        </select>
+      </div>
+      <div class="line-box" id="line"></div>
+      <details><summary>Xem dạng bảng</summary><div id="line-table"></div></details>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2>Doanh thu theo danh mục</h2>
+        <div class="desc">Tổng số tiền thanh toán theo danh mục khóa học</div>
+        <div class="hbars" id="rev-cat"></div>
+      </div>
+      <div class="card">
+        <h2>Top 10 khóa học</h2>
+        <div class="desc">Xếp theo số lượt đăng ký</div>
+        <div class="hbars" id="top-courses"></div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2>Phương thức thanh toán</h2>
+        <div class="desc">Tỷ lệ số giao dịch theo từng phương thức</div>
+        <div class="seg" id="pay-seg" role="img"></div>
+        <div class="legend" id="pay-legend"></div>
+        <div id="pay-table" style="margin-top:16px"></div>
+      </div>
+      <div class="card">
+        <h2>Tỷ lệ thi đạt theo danh mục</h2>
+        <div class="desc">Phần trăm bài thi đạt điểm yêu cầu</div>
+        <div class="hbars" id="pass-cat"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Đăng ký gần nhất</h2>
+      <div class="desc">12 lượt đăng ký mới nhất đã về tới ClickHouse</div>
+      <div id="recent"></div>
+    </section>
+  </div>
+  <div id="tooltip"></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const nf = new Intl.NumberFormat('vi-VN');
+const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+const fmtNum = (n) => (n == null ? '–' : (Math.abs(n) >= 100000 ? compact.format(n) : nf.format(n)));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// ClickHouse DateTime is UTC without an offset; mark it as UTC so the browser shows local time.
+const toDate = (s) => new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : s.replace(' ', 'T') + 'Z');
+const hhmm = (d) => d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+const css = (name) => getComputedStyle(document.querySelector('.viz-root')).getPropertyValue(name).trim();
+
+const PAY_LABEL = { credit_card: 'Thẻ tín dụng', paypal: 'PayPal', bank_transfer: 'Chuyển khoản' };
+const PAY_ORDER = ['credit_card', 'paypal', 'bank_transfer'];          // fixed slot order
+const PAY_SLOT = { credit_card: '--series-1', paypal: '--series-2', bank_transfer: '--series-3' };
+const LEVEL_LABEL = { beginner: 'cơ bản', intermediate: 'trung cấp', advanced: 'nâng cao' };
+
+/* ---------- tooltip ---------- */
+const tip = $('tooltip');
+function showTip(evt, title, value) {
+  tip.innerHTML = `<div class="t">${esc(title)}</div><div class="v">${esc(value)}</div>`;
+  tip.style.display = 'block';
+  const pad = 14, w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = evt.clientX + pad, y = evt.clientY + pad;
+  if (x + w > innerWidth - 8) x = evt.clientX - w - pad;
+  if (y + h > innerHeight - 8) y = evt.clientY - h - pad;
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+}
+const hideTip = () => { tip.style.display = 'none'; };
+
+async function getJSON(path) {
+  const r = await fetch(path, { cache: 'no-store' });
+  if (!r.ok) throw new Error(`${path}: ${r.status}`);
+  return r.json();
+}
+
+/* ---------- KPI ---------- */
+function renderKpi(k) {
+  $('k-revenue').textContent = fmtNum(k.revenue);
+  $('k-payments').textContent = `${nf.format(k.enrollments)} lượt đăng ký có thanh toán`;
+  $('k-students').textContent = fmtNum(k.students);
+  const d = $('k-students-delta');
+  d.textContent = `+${nf.format(k.students_last_hour)} trong 1 giờ qua`;
+  d.className = 'delta' + (k.students_last_hour > 0 ? ' up' : '');
+  $('k-enrollments').textContent = fmtNum(k.enrollments);
+  $('k-courses').textContent = `trên ${nf.format(k.courses)} khóa học`;
+  $('k-lessons').textContent = fmtNum(k.lessons_done);
+  $('k-passrate').textContent = k.exams_taken ? (100 * k.exams_passed / k.exams_taken).toFixed(1) + '%' : '–';
+  $('k-exams').textContent = `${nf.format(k.exams_passed)} / ${nf.format(k.exams_taken)} bài thi`;
+  $('k-certs').textContent = fmtNum(k.certificates);
+}
+
+/* ---------- horizontal bars (single series) ---------- */
+function renderHBars(el, data, { name, value, fmt = fmtNum, max, tipTitle, tipValue }) {
+  if (!data.length) { el.innerHTML = '<div class="empty" style="grid-column:1/-1">Chưa có dữ liệu</div>'; return; }
+  const top = max ?? Math.max(...data.map(value), 1);
+  el.innerHTML = data.map((d, i) => {
+    const pct = Math.max(0, Math.min(100, (100 * value(d)) / top)).toFixed(2);
+    return `
+    <div class="name">${name(d)}</div>
+    <div class="lane" data-i="${i}">
+      <div class="track">
+        <div class="bar" style="width:${pct}%"></div>
+        <span class="val" style="left:${pct}%">${esc(fmt(value(d)))}</span>
+      </div>
+    </div>`;
+  }).join('');
+  el.querySelectorAll('.lane').forEach((lane) => {
+    const d = data[+lane.dataset.i];
+    lane.addEventListener('mousemove', (e) => showTip(e, tipTitle(d), tipValue(d)));
+    lane.addEventListener('mouseleave', hideTip);
+  });
+}
+
+/* ---------- segmented bar ---------- */
+function renderPayments(data) {
+  const byKey = Object.fromEntries(data.map((d) => [d.method, d]));
+  const parts = PAY_ORDER.map((k) => ({ key: k, ...(byKey[k] || { payments: 0, amount: 0 }) }));
+  const total = parts.reduce((s, p) => s + p.payments, 0);
+  const seg = $('pay-seg'), legend = $('pay-legend');
+  if (!total) { seg.innerHTML = ''; legend.innerHTML = '<span>Chưa có dữ liệu</span>'; return; }
+  seg.setAttribute('aria-label', parts.map((p) => `${PAY_LABEL[p.key]} ${Math.round(100 * p.payments / total)}%`).join(', '));
+  seg.innerHTML = parts.filter((p) => p.payments > 0).map((p) => {
+    const pct = 100 * p.payments / total;
+    return `<div class="part" data-k="${p.key}" style="flex:${p.payments} 1 0;background:var(${PAY_SLOT[p.key]})">${pct >= 9 ? Math.round(pct) + '%' : ''}</div>`;
+  }).join('');
+  seg.querySelectorAll('.part').forEach((el) => {
+    const p = parts.find((x) => x.key === el.dataset.k);
+    el.addEventListener('mousemove', (e) => showTip(e, PAY_LABEL[p.key],
+      `${nf.format(p.payments)} giao dịch (${(100 * p.payments / total).toFixed(1)}%) · ${nf.format(p.amount)}`));
+    el.addEventListener('mouseleave', hideTip);
+  });
+  legend.innerHTML = parts.map((p) => `
+    <span class="key"><span class="sw" style="background:var(${PAY_SLOT[p.key]})"></span>${PAY_LABEL[p.key]} <b>${nf.format(p.payments)}</b></span>`).join('');
+  $('pay-table').innerHTML = `<table>
+    <thead><tr><th>Phương thức</th><th class="num">Giao dịch</th><th class="num">Tỷ lệ</th><th class="num">Số tiền</th><th class="num">Trung bình</th></tr></thead>
+    <tbody>${parts.map((p) => `<tr><td>${PAY_LABEL[p.key]}</td>
+      <td class="num">${nf.format(p.payments)}</td>
+      <td class="num">${(100 * p.payments / total).toFixed(1)}%</td>
+      <td class="num">${nf.format(p.amount)}</td>
+      <td class="num">${p.payments ? nf.format(Math.round(p.amount / p.payments)) : '–'}</td></tr>`).join('')}</tbody></table>`;
+}
+
+/* ---------- line chart ---------- */
+let lineData = [];
+function renderLine() {
+  const box = $('line');
+  const W = box.clientWidth, H = box.clientHeight;
+  const m = { t: 12, r: 16, b: 26, l: 40 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const pts = lineData.map((d) => ({ t: toDate(d.minute), v: +d.students }));
+  if (!pts.length) { box.innerHTML = '<div class="empty">Chưa có học viên mới trong khoảng này</div>'; return; }
+
+  const t0 = pts[0].t.getTime(), t1 = pts[pts.length - 1].t.getTime() || t0 + 1;
+  const vmaxRaw = Math.max(...pts.map((p) => p.v), 1);
+  const step = niceStep(vmaxRaw / 4);
+  const vmax = Math.ceil(vmaxRaw / step) * step;
+  const x = (t) => m.l + (t1 === t0 ? iw / 2 : (iw * (t - t0)) / (t1 - t0));
+  const y = (v) => m.t + ih - (ih * v) / vmax;
+
+  let g = '';
+  for (let v = 0; v <= vmax; v += step) {
+    g += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" stroke="${v === 0 ? 'var(--axis)' : 'var(--grid)'}" stroke-width="1" shape-rendering="crispEdges"/>`;
+    g += `<text class="tick" x="${m.l - 8}" y="${y(v) + 4}" text-anchor="end">${nf.format(v)}</text>`;
+  }
+  const nTicks = Math.max(2, Math.min(7, Math.floor(iw / 90)));
+  for (let i = 0; i < nTicks; i++) {
+    const t = t0 + ((t1 - t0) * i) / (nTicks - 1);
+    g += `<text class="tick" x="${x(t)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === nTicks - 1 ? 'end' : 'middle'}">${hhmm(new Date(t))}</text>`;
+  }
+  const path = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.t.getTime()).toFixed(1)},${y(p.v).toFixed(1)}`).join('');
+  const area = `${path}L${x(t1)},${y(0)}L${x(t0)},${y(0)}Z`;
+  const last = pts[pts.length - 1];
+
+  box.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Học viên mới mỗi phút">
+      ${g}
+      <path d="${area}" fill="var(--wash)"/>
+      <path d="${path}" fill="none" stroke="var(--series-1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="${x(last.t.getTime())}" cy="${y(last.v)}" r="4" fill="var(--series-1)" stroke="var(--surface-1)" stroke-width="2"/>
+      <g id="xh" style="display:none">
+        <line id="xh-l" y1="${m.t}" y2="${m.t + ih}" stroke="var(--axis)" stroke-width="1"/>
+        <circle id="xh-c" r="4" fill="var(--series-1)" stroke="var(--surface-1)" stroke-width="2"/>
+      </g>
+      <rect x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent" id="hit"/>
+    </svg>`;
+
+  const svg = box.querySelector('svg'), xh = svg.querySelector('#xh');
+  svg.querySelector('#hit').addEventListener('mousemove', (e) => {
+    const r = svg.getBoundingClientRect();
+    const mx = ((e.clientX - r.left) / r.width) * W;
+    let best = pts[0], bd = Infinity;
+    for (const p of pts) { const dd = Math.abs(x(p.t.getTime()) - mx); if (dd < bd) { bd = dd; best = p; } }
+    const px = x(best.t.getTime());
+    xh.style.display = '';
+    xh.querySelector('#xh-l').setAttribute('x1', px); xh.querySelector('#xh-l').setAttribute('x2', px);
+    xh.querySelector('#xh-c').setAttribute('cx', px); xh.querySelector('#xh-c').setAttribute('cy', y(best.v));
+    showTip(e, hhmm(best.t), `${nf.format(best.v)} học viên mới`);
+  });
+  svg.querySelector('#hit').addEventListener('mouseleave', () => { xh.style.display = 'none'; hideTip(); });
+
+  $('line-table').innerHTML = `<table><thead><tr><th>Phút</th><th class="num">Học viên mới</th></tr></thead><tbody>${
+    pts.filter((p) => p.v > 0).slice(-30).reverse().map((p) => `<tr><td>${hhmm(p.t)}</td><td class="num">${nf.format(p.v)}</td></tr>`).join('')
+  }</tbody></table>`;
+}
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(Math.max(raw, 1))));
+  const f = raw / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+}
+
+/* ---------- recent table ---------- */
+function renderRecent(data) {
+  if (!data.length) { $('recent').innerHTML = '<div class="empty">Chưa có lượt đăng ký</div>'; return; }
+  $('recent').innerHTML = `<table>
+    <thead><tr><th>Thời gian</th><th>Học viên</th><th>Khóa học</th><th class="num">Học phí</th></tr></thead>
+    <tbody>${data.map((d) => `<tr>
+      <td>${toDate(d.enrolled_at).toLocaleString('vi-VN')}</td>
+      <td>${esc(d.student)}</td><td>${esc(d.course)}</td>
+      <td class="num">${nf.format(d.price)}</td></tr>`).join('')}</tbody></table>`;
+}
+
+/* ---------- refresh loop ---------- */
+async function refresh() {
+  const status = $('status');
+  try {
+    const win = $('window').value;
+    const [kpi, line, rev, top, pay, pass, recent] = await Promise.all([
+      getJSON('/api/kpi'),
+      getJSON(`/api/students_timeline?minutes=${win}`),
+      getJSON('/api/revenue_by_category'),
+      getJSON('/api/top_courses?limit=10'),
+      getJSON('/api/payment_methods'),
+      getJSON('/api/pass_rate_by_category'),
+      getJSON('/api/recent_enrollments?limit=12'),
+    ]);
+    renderKpi(kpi);
+    lineData = line; renderLine();
+    renderHBars($('rev-cat'), rev, {
+      name: (d) => esc(d.category), value: (d) => +d.revenue,
+      tipTitle: (d) => d.category, tipValue: (d) => `${nf.format(d.revenue)} từ ${nf.format(d.payments)} giao dịch`,
+    });
+    renderHBars($('top-courses'), top, {
+      name: (d) => `${esc(d.course)} <small>${esc(LEVEL_LABEL[d.level] || d.level)}</small>`, value: (d) => +d.enrollments,
+      tipTitle: (d) => d.course, tipValue: (d) => `${nf.format(d.enrollments)} lượt đăng ký`,
+    });
+    renderPayments(pay);
+    renderHBars($('pass-cat'), pass, {
+      name: (d) => esc(d.category), value: (d) => +d.pass_rate, max: 100, fmt: (v) => v.toFixed(1) + '%',
+      tipTitle: (d) => d.category, tipValue: (d) => `${(+d.pass_rate).toFixed(1)}% đạt trên ${nf.format(d.submissions)} bài thi`,
+    });
+    renderRecent(recent);
+    status.className = 'status ok';
+    $('status-text').textContent = 'Cập nhật lúc ' + new Date().toLocaleTimeString('vi-VN');
+  } catch (err) {
+    status.className = 'status err';
+    $('status-text').textContent = 'Không đọc được ClickHouse, đang thử lại';
+    console.error(err);
+  }
+}
+
+let timer = null;
+function schedule() {
+  clearInterval(timer);
+  const ms = +$('refresh').value;
+  if (ms > 0) timer = setInterval(refresh, ms);
+}
+$('refresh').addEventListener('change', schedule);
+$('window').addEventListener('change', refresh);
+$('theme').addEventListener('click', () => {
+  const root = document.documentElement;
+  const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  root.dataset.theme = dark ? 'light' : 'dark';
+  localStorage.setItem('classynex-theme', root.dataset.theme);
+  renderLine();
+});
+const saved = localStorage.getItem('classynex-theme');
+if (saved) document.documentElement.dataset.theme = saved;
+addEventListener('resize', () => renderLine());
+
+refresh();
+schedule();
+</script>
+</body>
+</html>

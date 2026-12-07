@@ -1,10 +1,12 @@
 # Classynex Data Platform
 
-Classynex Data Platform mô phỏng dữ liệu của một hệ thống quản lý học tập (LMS) và đẩy dữ liệu đó qua một pipeline CDC (change data capture) chạy gần thời gian thực. Một DAG trên Airflow cứ 10 giây lại tạo một học viên mới và cho học viên đó đi hết hành trình: đăng ký khóa học, thanh toán, học bài, làm bài thi, nhận chứng chỉ. Mọi thay đổi trong PostgreSQL được Debezium bắt lại, đi qua Kafka, được consumer chuẩn hóa rồi ghi vào ClickHouse. Superset đọc ClickHouse để dựng dashboard.
+Classynex Data Platform mô phỏng dữ liệu của một hệ thống quản lý học tập (LMS) và đẩy dữ liệu đó qua một pipeline CDC (change data capture) chạy gần thời gian thực. Một DAG trên Airflow cứ 10 giây lại tạo một học viên mới và cho học viên đó đi hết hành trình: đăng ký khóa học, thanh toán, học bài, làm bài thi, nhận chứng chỉ. Mọi thay đổi trong PostgreSQL được Debezium bắt lại, đi qua Kafka, được consumer chuẩn hóa rồi ghi vào ClickHouse. Một dashboard web riêng (cổng 8050) đọc ClickHouse và tự làm mới mỗi 5 giây; Superset cũng có sẵn cho ai muốn tự dựng báo cáo.
+
+![Dashboard Classynex](docs/dashboard-light.png)
 
 Toàn bộ stack chạy bằng một lệnh `docker compose up`.
 
-Mã nguồn gốc lấy từ dự án [mohammad-safaie/lms](https://github.com/mohammad-safaie/lms). Repo này giữ lại phần xử lý dữ liệu cốt lõi và bổ sung tài liệu.
+Mã nguồn gốc lấy từ dự án [mohammad-safaie/lms](https://github.com/mohammad-safaie/lms). Repo này giữ lại phần xử lý dữ liệu cốt lõi, thêm dashboard web và bổ sung tài liệu.
 
 ## Mục lục
 
@@ -14,9 +16,10 @@ Mã nguồn gốc lấy từ dự án [mohammad-safaie/lms](https://github.com/m
 4. [Cấu trúc thư mục](#cấu-trúc-thư-mục)
 5. [Cài đặt và chạy](#cài-đặt-và-chạy)
 6. [Kiểm tra pipeline đang chạy](#kiểm-tra-pipeline-đang-chạy)
-7. [Kết nối Superset với ClickHouse](#kết-nối-superset-với-clickhouse)
-8. [Biến môi trường](#biến-môi-trường)
-9. [Giới hạn hiện tại và hướng mở rộng](#giới-hạn-hiện-tại-và-hướng-mở-rộng)
+7. [Dashboard web](#dashboard-web)
+8. [Kết nối Superset với ClickHouse](#kết-nối-superset-với-clickhouse)
+9. [Biến môi trường](#biến-môi-trường)
+10. [Giới hạn hiện tại và hướng mở rộng](#giới-hạn-hiện-tại-và-hướng-mở-rộng)
 
 ## Kiến trúc tổng quan
 
@@ -49,10 +52,12 @@ Mã nguồn gốc lấy từ dự án [mohammad-safaie/lms](https://github.com/m
                               ┌──────────────────┐
                               │ ClickHouse 23.11 │  10 bảng MergeTree + 5 view
                               └────────┬─────────┘
-                                       ▼
-                              ┌──────────────────┐
-                              │ Superset 5.0     │  dashboard
-                              └──────────────────┘
+                          ┌────────────┴────────────┐
+                          ▼                         ▼
+                 ┌──────────────────┐      ┌──────────────────┐
+                 │ dashboard :8050  │      │ Superset :8088   │
+                 │ FastAPI + HTML   │      │ BI tự dựng       │
+                 └──────────────────┘      └──────────────────┘
 ```
 
 | Thành phần | Image / phiên bản | Vai trò | Cổng |
@@ -66,7 +71,8 @@ Mã nguồn gốc lấy từ dự án [mohammad-safaie/lms](https://github.com/m
 | Spark master / worker | `apache/spark:3.5.2` | Cụm Spark | 7077, 8081 |
 | spark-app | build từ `kafka-consumer/` | Consumer Kafka → ClickHouse | |
 | ClickHouse | `clickhouse-server:23.11` | Kho dữ liệu phân tích (OLAP) | 8123, 9000, 9009 |
-| Superset | `apache/superset:5.0.0` | BI, dashboard | 8088 |
+| Dashboard | build từ `dashboard/` (FastAPI + HTML/SVG) | Trang theo dõi số liệu trực tiếp | 8050 |
+| Superset | `apache/superset:5.0.0` | BI, tự dựng báo cáo | 8088 |
 
 ## Luồng pipeline từng bước
 
@@ -175,7 +181,9 @@ Các view dựng sẵn cho dashboard:
 | `kpi_view` | Một dòng KPI: số chứng chỉ, số bài thi, số học viên, tổng doanh thu, số bài học, tổng số phút bài học |
 | `income_by_category_view` | Số tiền thanh toán kèm danh mục, dùng để tính doanh thu theo danh mục |
 
-### Bước 5. Trực quan hóa bằng Superset
+### Bước 5. Trực quan hóa
+
+Dashboard web trong `dashboard/` là giao diện chính, mô tả chi tiết ở mục [Dashboard web](#dashboard-web).
 
 [superset/superset-init.sh](superset/superset-init.sh) chạy `superset db upgrade`, tạo tài khoản `admin` nếu chưa có, chạy `superset init` rồi khởi động server ở cổng 8088. Image đã cài sẵn driver `clickhouse-connect`.
 
@@ -239,6 +247,11 @@ Mỗi bảng có `uid` (UUID dạng text, khóa chính), `fid` (SERIAL) và `cre
 ├── clickhouse/
 │   ├── Dockerfile
 │   └── init-clickhouse.sql           # Bảng MergeTree và view dashboard
+├── dashboard/
+│   ├── Dockerfile                    # python:3.12-slim + uvicorn
+│   ├── app.py                        # FastAPI: các API đọc ClickHouse
+│   └── static/index.html             # Trang dashboard (HTML, CSS, JS thuần, biểu đồ SVG)
+├── docs/                             # Ảnh chụp dashboard
 ├── superset/
 │   ├── Dockerfile                    # apache/superset:5.0.0 + clickhouse-connect
 │   └── superset-init.sh
@@ -269,9 +282,11 @@ Mỗi bảng có `uid` (UUID dạng text, khóa chính), `fid` (SERIAL) và `cre
    cp .env.example .env
    ```
 
-   Mật khẩu Postgres đang được ghi cứng ở ba nơi: `POSTGRES_PASSWORD`/`AIRFLOW_DB_PASS`/`DATABASE_URL` trong `.env`, `database.password` trong `register-postgres.json` và `ENV POSTGRES_PASSWORD` trong `postgres-db/Dockerfile`. Ba chỗ này phải trùng nhau, nếu không Debezium hoặc Airflow sẽ không kết nối được.
+   `.env.example` đã có sẵn giá trị chạy được cho môi trường local, nên với lần chạy thử đầu tiên bạn không cần sửa gì. Tài khoản đăng nhập Airflow là `admin` / `admin`.
 
-   Sinh Fernet key cho Airflow:
+   Mật khẩu Postgres (`13785800`) được ghi cứng ở ba nơi: `POSTGRES_PASSWORD`/`AIRFLOW_DB_PASS`/`DATABASE_URL` trong `.env`, `database.password` trong `register-postgres.json` và `ENV POSTGRES_PASSWORD` trong `postgres-db/Dockerfile`. Nếu đổi mật khẩu thì đổi cả ba chỗ, nếu không Debezium hoặc Airflow sẽ không kết nối được.
+
+   Các key trong `.env.example` là công khai. Trước khi triển khai ở bất kỳ đâu ngoài máy cá nhân, sinh Fernet key mới cho Airflow:
 
    ```bash
    python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
@@ -301,7 +316,8 @@ Mỗi bảng có `uid` (UUID dạng text, khóa chính), `fid` (SERIAL) và `cre
 
    | Dịch vụ | URL | Tài khoản |
    |---|---|---|
-   | Airflow | http://localhost:8080 | `admin` / giá trị `AIRFLOW_ADMIN_PASS` |
+   | Dashboard | http://localhost:8050 | không cần đăng nhập |
+   | Airflow | http://localhost:8080 | `admin` / `admin` (giá trị `AIRFLOW_ADMIN_PASS`) |
    | Superset | http://localhost:8088 | `admin` / `admin` |
    | Spark master UI | http://localhost:8081 | |
    | Kafka Connect REST | http://localhost:8083/connectors | |
@@ -352,6 +368,36 @@ Xem KPI tổng hợp:
 docker exec clickhouse clickhouse-client -q "SELECT * FROM lms_db.kpi_view FORMAT Vertical"
 ```
 
+## Dashboard web
+
+Mở http://localhost:8050 sau khi stack chạy. Trang gồm:
+
+| Khối | Nội dung | API |
+|---|---|---|
+| Hàng KPI | Doanh thu ghi nhận, số học viên (kèm số mới trong 1 giờ), lượt đăng ký, bài học hoàn thành, tỷ lệ thi đạt, chứng chỉ | `/api/kpi` |
+| Học viên mới mỗi phút | Biểu đồ đường, chọn 30 phút, 60 phút, 3 giờ hoặc 12 giờ; rê chuột để xem từng phút; có bảng xem số liệu | `/api/students_timeline?minutes=60` |
+| Doanh thu theo danh mục | Cột ngang, sắp giảm dần | `/api/revenue_by_category` |
+| Top 10 khóa học | Cột ngang theo lượt đăng ký, kèm cấp độ | `/api/top_courses?limit=10` |
+| Phương thức thanh toán | Thanh chia phần theo tỷ lệ giao dịch và bảng số tiền | `/api/payment_methods` |
+| Tỷ lệ thi đạt theo danh mục | Cột ngang trên thang 0 đến 100% | `/api/pass_rate_by_category` |
+| Đăng ký gần nhất | 12 lượt đăng ký mới nhất | `/api/recent_enrollments?limit=12` |
+
+Trang tự làm mới mỗi 5 giây (đổi được sang 15 giây, 1 phút hoặc tạm dừng), có chế độ sáng và tối theo hệ điều hành hoặc nút chuyển, và hiển thị giờ theo múi giờ của trình duyệt. Chấm trạng thái ở góc phải chuyển đỏ khi API không đọc được ClickHouse.
+
+Mọi truy vấn đều khử trùng lặp theo `uid` (`uniqExact`, `any(...) GROUP BY uid`), vì consumer ghi thêm một dòng cho mỗi sự kiện CDC. Nhờ vậy số liệu trên dashboard không bị đếm đôi kể cả khi Debezium chụp lại snapshot.
+
+Chạy riêng dashboard khi đã có ClickHouse:
+
+```bash
+cd dashboard
+pip install -r requirements.txt
+CLICKHOUSE_HOST=localhost uvicorn app:app --port 8050
+```
+
+Biến môi trường của dashboard: `CLICKHOUSE_HOST` (mặc định `clickhouse`), `CLICKHOUSE_HTTP_PORT` (`8123`), `CLICKHOUSE_DB`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`. Tài liệu API tự sinh có ở http://localhost:8050/docs.
+
+![Dashboard ở chế độ tối](docs/dashboard-dark.png)
+
 ## Kết nối Superset với ClickHouse
 
 Trong Superset, vào Settings → Database Connections → + Database, chọn ClickHouse Connect và dùng SQLAlchemy URI:
@@ -393,7 +439,7 @@ Consumer insert từng dòng một. ClickHouse chạy tốt hơn nhiều khi ins
 
 `consumer_timeout_ms=60000` làm vòng lặp kết thúc nếu 60 giây không có message. Container sẽ được Docker khởi động lại nhờ `restart: unless-stopped`, nhưng đặt timeout lớn hơn hoặc bỏ hẳn thì hợp lý hơn.
 
-Cột thời gian rỗng như `exam_submission.instructor_check_date` (trình sinh dữ liệu không bao giờ điền cột này) đi qua `parse_datetime_like()` và trả về `None`, trong khi cột đích trong ClickHouse là `DateTime` không nullable. Insert của bảng đó có thể bị lỗi và chỉ được ghi log. Đổi cột sang `Nullable(DateTime)` sẽ xử lý được trường hợp này.
+Cột `exam_submission.instructor_check_date` luôn rỗng vì trình sinh dữ liệu không điền nó. Repo gốc khai báo cột này là `DateTime` không nullable nên insert của bảng bị lỗi; repo này đã đổi sang `Nullable(DateTime)`. Nếu bạn thêm cột thời gian có thể rỗng, khai báo `Nullable` tương tự.
 
 Debezium đang theo dõi mọi bảng trong `lms_db`, kể cả các bảng metadata của Airflow, nên Kafka có thêm nhiều topic không dùng tới. Thêm `"table.include.list": "public.users,public.course,..."` vào `register-postgres.json` để chỉ giữ 10 bảng nghiệp vụ, hoặc tách Airflow sang database riêng.
 

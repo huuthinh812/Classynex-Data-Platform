@@ -246,6 +246,24 @@ services:
     volumes:
       - superset_data:/app/superset_home
 
+  dashboard:
+    build:
+      context: ./dashboard
+    container_name: dashboard
+    depends_on:
+      - clickhouse
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_HTTP_PORT: 8123
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+    ports:
+      - "8050:8050"
+    networks:
+      - fp-net
+    restart: unless-stopped
+
 volumes:
   clickhouse_data:
   superset_data:

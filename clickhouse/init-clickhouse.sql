@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS exam_submission (
     user_content_file String,
     user_description String,
     user_exam_date DateTime,
-    instructor_check_date DateTime,
+    instructor_check_date Nullable(DateTime),
     instructor_description String,
     score UInt16,
     passed UInt8,
