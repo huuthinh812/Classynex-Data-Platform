@@ -1,0 +1,170 @@
+# Context registry: everything the LLM is allowed to know about the ClickHouse warehouse.
+# Only tables and columns listed here reach the prompt, and sql_guard rejects anything else.
+
+database: lms_db
+dialect: ClickHouse 23.11
+
+rules:
+  - >-
+    Every table is append-only: the CDC consumer writes one extra row per Debezium event, so the
+    same uid can appear several times. ALWAYS de-duplicate a table before counting, summing or
+    joining it, with a CTE like `WITH c AS (SELECT uid, any(title) AS title FROM course GROUP BY uid)`.
+    To count distinct entities you may also use uniqExact(uid).
+  - Only write one SELECT (or WITH ... SELECT) statement. No semicolons, no comments, no writes.
+  - Only use the tables and columns listed below. Never select password, email or username.
+  - All DateTime columns are stored in UTC. now(), today(), toStartOfWeek(), toStartOfMonth() work as usual.
+  - Money amounts (payment.amount, course.price) are integer US dollars.
+  - Always add ORDER BY for ranked results and LIMIT 100 or less unless the question asks for one number.
+  - Give result columns short readable snake_case aliases (category, revenue, students, ...).
+
+glossary:
+  - term: "doanh thu / revenue / income / tiền thu"
+    sql: "sum(amount) over de-duplicated payment rows. Do NOT filter on payment.status: the generator leaves every payment as 'pending'."
+  - term: "học viên / student / learner"
+    sql: "users WHERE role = 'student'"
+  - term: "giảng viên / instructor / teacher"
+    sql: "users WHERE role = 'instructor' (course.instructor_uid points to them)"
+  - term: "đăng ký / enrollment"
+    sql: "rows of enrollment"
+  - term: "đạt / passed / pass rate / tỷ lệ đạt"
+    sql: "exam_submission.passed = 1; pass rate = 100 * avg(passed)"
+  - term: "hoàn thành bài học / lessons completed"
+    sql: "user_lesson WHERE completed = 1"
+  - term: "hôm nay / today"
+    sql: "toDate(col) = today()"
+  - term: "tuần này / this week"
+    sql: "col >= toStartOfWeek(now())"
+  - term: "tháng này / this month"
+    sql: "col >= toStartOfMonth(now())"
+  - term: "giờ qua / last hour"
+    sql: "col >= now() - INTERVAL 1 HOUR"
+  - term: "ngày cụ thể / a specific date"
+    sql: "Vietnamese dates are dd/mm/yyyy: '7/12/2026' is 7 December 2026 = toDate('2026-12-07'). English dates written m/d/yyyy only when the question is in English and the day is > 12 makes it unambiguous; otherwise assume dd/mm/yyyy."
+  - term: "đến ngày X / tính đến X / until / up to X"
+    sql: "inclusive of the whole day X: col < toDate('X') + 1 (e.g. revenue up to 7/12/2026 = sum(amount) WHERE paid_at < toDate('2026-12-08')). Use payment.create_date as the payment time."
+  - term: "từ ngày A đến ngày B / between A and B"
+    sql: "col >= toDate('A') AND col < toDate('B') + 1"
+
+forbidden_columns: [password, email, username]
+
+# Scope gate: a question must contain at least one of these (accents and case ignored), otherwise it is
+# answered "out of scope" without calling Gemini. Keep them specific to the LMS data.
+domain_keywords:
+  vi: [doanh thu, tien, hoc phi, gia, thanh toan, giao dich, hoc vien, nguoi hoc, nguoi dung, tai khoan,
+       giang vien, khoa hoc, khoa, danh muc, dang ky, bai hoc, bai thi, ky thi, thi, diem, dat, truot,
+       chung chi, cap do, tien do, hoan thanh, phuong thuc, the tin dung, chuyen khoan, paypal, lms]
+  en: [revenue, income, sales, money, price, paid, payment, transaction, student, learner, user, account,
+       instructor, teacher, course, category, categories, enrollment, enrolled, enroll, lesson, exam, test,
+       score, pass, passed, fail, certificate, level, progress, completed, completion, watch, credit card,
+       bank transfer, paypal, lms]
+
+tables:
+  users:
+    description: "Người dùng: học viên và giảng viên / Users: students and instructors"
+    columns:
+      uid: {type: UUID, desc: "primary key"}
+      first_name: {type: String, desc: "tên / first name"}
+      last_name: {type: String, desc: "họ / last name"}
+      role: {type: String, desc: "'student' | 'instructor'"}
+      create_date: {type: DateTime, desc: "thời điểm tạo tài khoản / sign-up time"}
+
+  category:
+    description: "Danh mục khóa học / Course categories"
+    columns:
+      uid: {type: UUID, desc: "primary key"}
+      title: {type: String, desc: "tên danh mục / category name"}
+      code: {type: String, desc: "mã danh mục"}
+      description: {type: String, desc: "mô tả"}
+      create_date: {type: DateTime, desc: "created at"}
+
+  course:
+    description: "Khóa học / Courses"
+    columns:
+      uid: {type: UUID, desc: "primary key"}
+      instructor_uid: {type: UUID, desc: "→ users.uid (instructor)"}
+      category_uid: {type: UUID, desc: "→ category.uid"}
+      title: {type: String, desc: "tên khóa học / course title"}
+      code: {type: String, desc: "mã khóa học"}
+      level: {type: String, desc: "'beginner' | 'intermediate' | 'advanced'"}
+      price: {type: Int32, desc: "học phí (USD) / price"}
+      status: {type: String, desc: "'draft' | 'published' | 'archived'"}
+      start_date: {type: Date, desc: "ngày bắt đầu"}
+      end_date: {type: Date, desc: "ngày kết thúc"}
+      create_date: {type: DateTime, desc: "created at"}
+
+  lesson:
+    description: "Bài học thuộc khóa học / Lessons of a course"
+    columns:
+      uid: {type: UUID, desc: "primary key"}
+      course_uid: {type: UUID, desc: "→ course.uid"}
+      title: {type: String, desc: "tên bài học"}
+      duration_seconds: {type: Int32, desc: "độ dài bài học (giây)"}
+      status: {type: String, desc: "'pending' | 'active' | 'completed'"}
+      start_date: {type: DateTime, desc: "ngày mở bài"}
+      create_date: {type: DateTime, desc: "created at"}
+
+  exam:
+    description: "Bài thi của khóa học / Course exams"
+    columns:
+      uid: {type: UUID, desc: "primary key"}
+      course_uid: {type: UUID, desc: "→ course.uid"}
+      title: {type: String, desc: "tên bài thi"}
+      passing_score: {type: UInt16, desc: "điểm tối thiểu để đạt"}
+      start_date: {type: DateTime, desc: "ngày mở"}
+      dead_line: {type: DateTime, desc: "hạn nộp"}
+      create_date: {type: DateTime, desc: "created at"}
+
+  enrollment:
+    description: "Lượt đăng ký khóa học / Course enrollments"
+    columns:
+      uid: {type: UUID, desc: "primary key"}
+      course_uid: {type: UUID, desc: "→ course.uid"}
+      user_uid: {type: UUID, desc: "→ users.uid (student)"}
+      enrollment_date: {type: DateTime, desc: "thời điểm đăng ký / enrolled at"}
+      status: {type: String, desc: "'enrolled' | 'cancelled' | 'completed'"}
+      create_date: {type: DateTime, desc: "created at"}
+
+  payment:
+    description: "Thanh toán học phí, một dòng cho mỗi lượt đăng ký / Payments, one per enrollment"
+    columns:
+      uid: {type: UUID, desc: "primary key"}
+      user_uid: {type: UUID, desc: "→ users.uid"}
+      course_uid: {type: UUID, desc: "→ course.uid"}
+      amount: {type: Int32, desc: "số tiền (USD) / amount"}
+      pay_date: {type: DateTime, desc: "thời điểm thanh toán"}
+      method: {type: String, desc: "'credit_card' | 'paypal' | 'bank_transfer'"}
+      status: {type: String, desc: "'pending' | 'paid' | 'failed' (generator always writes 'pending')"}
+      create_date: {type: DateTime, desc: "created at"}
+
+  user_lesson:
+    description: "Tiến độ học từng bài của học viên / Lesson progress per student"
+    columns:
+      uid: {type: UUID, desc: "primary key"}
+      user_uid: {type: UUID, desc: "→ users.uid"}
+      lesson_uid: {type: UUID, desc: "→ lesson.uid"}
+      progress_seconds: {type: Int32, desc: "số giây đã xem"}
+      completed: {type: UInt8, desc: "1 = đã hoàn thành"}
+      last_watch_date: {type: DateTime, desc: "lần xem gần nhất"}
+      create_date: {type: DateTime, desc: "created at"}
+
+  exam_submission:
+    description: "Bài làm thi của học viên / Exam submissions"
+    columns:
+      uid: {type: UUID, desc: "primary key"}
+      exam_uid: {type: UUID, desc: "→ exam.uid"}
+      user_uid: {type: UUID, desc: "→ users.uid"}
+      user_exam_date: {type: DateTime, desc: "thời điểm làm bài"}
+      instructor_check_date: {type: "Nullable(DateTime)", desc: "thời điểm chấm, có thể NULL"}
+      score: {type: UInt16, desc: "điểm 0-100"}
+      passed: {type: UInt8, desc: "1 = đạt"}
+      create_date: {type: DateTime, desc: "created at"}
+
+  certificate:
+    description: "Chứng chỉ đã cấp / Issued certificates"
+    columns:
+      uid: {type: UUID, desc: "primary key"}
+      code: {type: String, desc: "mã chứng chỉ"}
+      course_uid: {type: UUID, desc: "→ course.uid"}
+      user_uid: {type: UUID, desc: "→ users.uid"}
+      issued_date: {type: Date, desc: "ngày cấp"}
+      create_date: {type: DateTime, desc: "created at"}

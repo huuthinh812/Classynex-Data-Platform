@@ -1,15 +1,22 @@
-"""Classynex live dashboard: a small FastAPI app that reads ClickHouse and serves one page.
+"""Classynex web dashboard backed by ClickHouse.
 
 Every query de-duplicates on `uid`, because the CDC consumer appends a new row for each
 Debezium event (snapshot, insert, update) instead of overwriting.
 """
 import os
+import threading
+import time
+from collections import deque
 from pathlib import Path
 
 import clickhouse_connect
 from clickhouse_connect import common as ch_common
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from ask import llm, registry, service
 
 CH_HOST = os.getenv("CLICKHOUSE_HOST", "clickhouse")
 CH_PORT = int(os.getenv("CLICKHOUSE_HTTP_PORT", "8123"))
@@ -24,6 +31,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 ch_common.set_setting("autogenerate_session_id", False)
 
 app = FastAPI(title="Classynex Dashboard")
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 _client = None
 
 
@@ -51,9 +59,122 @@ def index():
     return FileResponse(STATIC_DIR / "index.html")
 
 
+@app.get("/about", include_in_schema=False)
+def about():
+    return FileResponse(STATIC_DIR / "about.html")
+
+
 @app.get("/api/health")
 def health():
-    return rows("SELECT 1 AS ok")[0]
+    # Always 200, so the page can still tell whether the AI box is configured while ClickHouse is down.
+    try:
+        ok = rows("SELECT 1 AS ok")[0]["ok"]
+    except HTTPException:
+        ok = 0
+    return {"ok": ok, "ask_enabled": llm.enabled(), "ask_provider": llm.provider(), "ask_model": llm.model_name()}
+
+
+# ---------- Ask your data (text-to-SQL) ----------
+
+ASK_PER_MINUTE = int(os.getenv("ASK_RATE_PER_MINUTE", "20"))  # protects the LLM quota / bill
+_ask_calls: deque[float] = deque()
+_ask_lock = threading.Lock()
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=2, max_length=300)
+    lang: str = "vi"
+
+
+def _run_generated(sql: str, settings: dict):
+    result = client().query(sql, settings=settings)
+    return result.column_names, result.result_rows
+
+
+@app.get("/api/ask/templates")
+def ask_templates(lang: str = "vi"):
+    return registry.suggestions(lang)
+
+
+@app.post("/api/ask")
+def ask(req: AskRequest):
+    if not llm.enabled():
+        raise HTTPException(status_code=503, detail=f"{llm.provider().upper()}_API_KEY is not set")
+    with _ask_lock:
+        now = time.monotonic()
+        while _ask_calls and now - _ask_calls[0] > 60:
+            _ask_calls.popleft()
+        if len(_ask_calls) >= ASK_PER_MINUTE:
+            raise HTTPException(status_code=429, detail="Too many questions, wait a minute")
+        _ask_calls.append(now)
+    lang = "en" if req.lang == "en" else "vi"
+    try:
+        return service.ask(req.question.strip(), lang, _run_generated)
+    except llm.LLMError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    except service.AskError as exc:
+        raise HTTPException(status_code=422, detail={"error": str(exc), "sql": exc.sql,
+                                                     "attempts": exc.attempts, "trace": exc.trace})
+
+
+@app.get("/api/trends")
+def trends(minutes: int = 60):
+    """Per-minute series for the KPI sparklines (students, enrollments, revenue), gaps filled with 0."""
+    minutes = max(10, min(minutes, 24 * 60))
+    return rows(
+        f"""
+        WITH u AS (SELECT uid, any(create_date) AS t FROM users WHERE role = 'student' GROUP BY uid),
+             e AS (SELECT uid, any(enrollment_date) AS t FROM enrollment GROUP BY uid),
+             p AS (SELECT uid, any(create_date) AS t, any(amount) AS amount FROM payment GROUP BY uid),
+             since AS (SELECT now() - INTERVAL {minutes} MINUTE AS ts)
+        SELECT minute, sum(students) AS students, sum(enrollments) AS enrollments, sum(revenue) AS revenue
+        FROM (
+            SELECT toStartOfMinute(t) AS minute, toInt64(1) AS students, toInt64(0) AS enrollments,
+                   toInt64(0) AS revenue FROM u WHERE t >= (SELECT ts FROM since)
+            UNION ALL
+            SELECT toStartOfMinute(t), toInt64(0), toInt64(1), toInt64(0) FROM e WHERE t >= (SELECT ts FROM since)
+            UNION ALL
+            SELECT toStartOfMinute(t), toInt64(0), toInt64(0), toInt64(amount) FROM p WHERE t >= (SELECT ts FROM since)
+        )
+        GROUP BY minute
+        ORDER BY minute WITH FILL
+            FROM toStartOfMinute(now() - INTERVAL {minutes - 1} MINUTE)
+            TO toStartOfMinute(now()) + 60 STEP 60
+        """
+    )
+
+
+@app.get("/api/pipeline")
+def pipeline():
+    """Freshness of the CDC pipeline, measured where it ends: ClickHouse."""
+    r = rows(
+        """
+        SELECT
+            now() AS server_now,
+            greatest((SELECT max(create_date) FROM users), (SELECT max(create_date) FROM payment),
+                     (SELECT max(create_date) FROM enrollment)) AS last_event,
+            (SELECT count() FROM users) + (SELECT count() FROM course) + (SELECT count() FROM enrollment)
+              + (SELECT count() FROM payment) + (SELECT count() FROM user_lesson)
+              + (SELECT count() FROM exam_submission) + (SELECT count() FROM certificate)
+              + (SELECT count() FROM lesson) + (SELECT count() FROM exam) + (SELECT count() FROM category)
+                AS events_total,
+            (SELECT count() FROM users WHERE create_date >= now() - INTERVAL 5 MINUTE)
+              + (SELECT count() FROM enrollment WHERE create_date >= now() - INTERVAL 5 MINUTE)
+              + (SELECT count() FROM payment WHERE create_date >= now() - INTERVAL 5 MINUTE)
+              + (SELECT count() FROM user_lesson WHERE create_date >= now() - INTERVAL 5 MINUTE)
+              + (SELECT count() FROM exam_submission WHERE create_date >= now() - INTERVAL 5 MINUTE)
+              + (SELECT count() FROM certificate WHERE create_date >= now() - INTERVAL 5 MINUTE)
+                AS events_5m
+        """
+    )[0]
+    last = r["last_event"]
+    has_data = last is not None and last.year > 1970
+    return {
+        "lag_seconds": (r["server_now"] - last).total_seconds() if has_data else None,
+        "last_event": last if has_data else None,
+        "events_total": r["events_total"],
+        "events_per_min": round(r["events_5m"] / 5, 1),
+    }
 
 
 @app.get("/api/kpi")

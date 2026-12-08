@@ -1,27 +1,47 @@
 # Classynex Data Platform
 
-Classynex Data Platform mô phỏng dữ liệu của một hệ thống quản lý học tập (LMS) và đẩy dữ liệu đó qua một pipeline CDC (change data capture) chạy gần thời gian thực. Một DAG trên Airflow cứ 10 giây lại tạo một học viên mới và cho học viên đó đi hết hành trình: đăng ký khóa học, thanh toán, học bài, làm bài thi, nhận chứng chỉ. Mọi thay đổi trong PostgreSQL được Debezium bắt lại, đi qua Kafka, được consumer chuẩn hóa rồi ghi vào ClickHouse. Một dashboard web riêng (cổng 8050) đọc ClickHouse và tự làm mới mỗi 5 giây; Superset cũng có sẵn cho ai muốn tự dựng báo cáo.
+**Classynex Data Platform minh họa cách một đội vận hành đào tạo theo dõi hoạt động học trực tuyến gần thời gian thực.** Một lượt đăng ký phát sinh trong hệ thống quản lý học tập (LMS) được chuyển vào kho phân tích và xuất hiện trên dashboard.
 
-![Dashboard Classynex](docs/dashboard-light.png)
+| Câu hỏi của đội vận hành | Nơi xem trên dashboard |
+|---|---|
+| Có học viên và lượt đăng ký mới không? | Chỉ số học viên, lượt đăng ký, biểu đồ học viên mới theo phút và danh sách đăng ký mới nhất. |
+| Khóa học nào đang thu hút nhiều học viên? | Bảng xếp hạng 10 khóa học theo lượt đăng ký. |
+| Tỷ lệ thi đạt ở từng danh mục là bao nhiêu? | Biểu đồ tỷ lệ thi đạt theo danh mục. |
 
-Toàn bộ stack chạy bằng một lệnh `docker compose up`.
+**Phạm vi demo.** Học viên, lượt đăng ký, thanh toán, bài thi và chứng chỉ đều là dữ liệu mô phỏng. Chỉ số tài chính cộng giá trị các giao dịch mẫu, gồm cả giao dịch đang chờ thanh toán (`pending`).
 
-Mã nguồn gốc lấy từ dự án [mohammad-safaie/lms](https://github.com/mohammad-safaie/lms). Repo này giữ lại phần xử lý dữ liệu cốt lõi, thêm dashboard web và bổ sung tài liệu.
+![Ảnh minh họa các chỉ số và biểu đồ trong dashboard Classynex](docs/dashboard-light.png)
+
+*Ảnh minh họa từ bố cục trước. Các mục phân tích và đăng ký trên dashboard hiện tại có thể mở rộng để xem chi tiết.*
+
+## Demo trong một phút
+
+Sau khi [khởi động dự án bằng Docker Compose](#cài-đặt-và-chạy), mở dashboard tại [localhost:8050](http://localhost:8050).
+
+1. Mở **Đăng ký mới nhất** và để dashboard tự làm mới. Khi dữ liệu mới đến, bạn sẽ thấy dòng đăng ký mới với thời gian, học viên và khóa học.
+2. Mở **Phân tích chi tiết** để xem khóa học được đăng ký nhiều nhất và tỷ lệ thi đạt theo danh mục.
+3. Trong **Hỏi AI**, nhập “10 khóa học có nhiều lượt đăng ký nhất?” để xem kết quả và câu SQL đã dùng. Bước này cần [cấu hình OpenAI hoặc Gemini](#bật-tính-năng).
+
+Để trình bày đường đi của dữ liệu, mở **Trạng thái pipeline** trên dashboard và xem [các lệnh kiểm tra từ PostgreSQL đến ClickHouse](#kiểm-tra-pipeline-đang-chạy).
 
 ## Mục lục
 
-1. [Kiến trúc tổng quan](#kiến-trúc-tổng-quan)
-2. [Luồng pipeline từng bước](#luồng-pipeline-từng-bước)
-3. [Mô hình dữ liệu](#mô-hình-dữ-liệu)
-4. [Cấu trúc thư mục](#cấu-trúc-thư-mục)
-5. [Cài đặt và chạy](#cài-đặt-và-chạy)
-6. [Kiểm tra pipeline đang chạy](#kiểm-tra-pipeline-đang-chạy)
-7. [Dashboard web](#dashboard-web)
-8. [Kết nối Superset với ClickHouse](#kết-nối-superset-với-clickhouse)
-9. [Biến môi trường](#biến-môi-trường)
-10. [Giới hạn hiện tại và hướng mở rộng](#giới-hạn-hiện-tại-và-hướng-mở-rộng)
+1. [Demo trong một phút](#demo-trong-một-phút)
+2. [Kiến trúc tổng quan](#kiến-trúc-tổng-quan)
+3. [Luồng pipeline từng bước](#luồng-pipeline-từng-bước)
+4. [Mô hình dữ liệu](#mô-hình-dữ-liệu)
+5. [Cấu trúc thư mục](#cấu-trúc-thư-mục)
+6. [Cài đặt và chạy](#cài-đặt-và-chạy)
+7. [Kiểm tra pipeline đang chạy](#kiểm-tra-pipeline-đang-chạy)
+8. [Dashboard web](#dashboard-web)
+9. [Hỏi dữ liệu bằng AI](#hỏi-dữ-liệu-bằng-ai)
+10. [Kết nối Superset với ClickHouse](#kết-nối-superset-với-clickhouse)
+11. [Biến môi trường](#biến-môi-trường)
+12. [Giới hạn hiện tại và hướng mở rộng](#giới-hạn-hiện-tại-và-hướng-mở-rộng)
 
 ## Kiến trúc tổng quan
+
+Airflow mô phỏng hành trình học viên và ghi vào PostgreSQL. Debezium ghi nhận các thay đổi (CDC, *Change Data Capture*) và gửi sự kiện qua Kafka. Consumer Python chuẩn hóa sự kiện rồi ghi vào ClickHouse. Dashboard đọc kho phân tích và mặc định làm mới mỗi 5 giây. Superset dùng cùng kho dữ liệu để dựng báo cáo tùy chỉnh.
 
 ```
  ┌──────────────────────┐   mỗi 10 giây
@@ -249,7 +269,16 @@ Mỗi bảng có `uid` (UUID dạng text, khóa chính), `fid` (SERIAL) và `cre
 │   └── init-clickhouse.sql           # Bảng MergeTree và view dashboard
 ├── dashboard/
 │   ├── Dockerfile                    # python:3.12-slim + uvicorn
-│   ├── app.py                        # FastAPI: các API đọc ClickHouse
+│   ├── app.py                        # FastAPI: các API đọc ClickHouse và /api/ask
+│   ├── ask/                          # Hỏi dữ liệu bằng AI (text-to-SQL, OpenAI hoặc Gemini)
+│   │   ├── context_registry.yaml     # Schema, thuật ngữ, quy tắc, cột cấm
+│   │   ├── question_templates.yaml   # 15 cặp câu hỏi ↔ SQL đã kiểm chứng
+│   │   ├── registry.py               # Dựng prompt, chọn ví dụ gần nhất
+│   │   ├── sql_guard.py              # Kiểm tra SQL trước khi chạy
+│   │   ├── llm.py                    # Gọi OpenAI hoặc Gemini, ép trả JSON
+│   │   └── service.py                # Câu hỏi → SQL → guard → ClickHouse, tự sửa lỗi 1 lần
+│   ├── tests/                        # pytest cho guard và templates
+│   ├── eval_ask.py                   # Đo độ chính xác text-to-SQL
 │   └── static/index.html             # Trang dashboard (HTML, CSS, JS thuần, biểu đồ SVG)
 ├── docs/                             # Ảnh chụp dashboard
 ├── superset/
@@ -292,12 +321,7 @@ Mỗi bảng có `uid` (UUID dạng text, khóa chính), `fid` (SERIAL) và `cre
    python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
    ```
 
-3. Image Kafka và Zookeeper trong `docker-compose.yml` đang kéo qua mirror `docker.arvancloud.ir`. Nếu mirror này không truy cập được từ mạng của bạn, đổi thành image gốc:
-
-   ```yaml
-   image: confluentinc/cp-zookeeper:7.5.0
-   image: confluentinc/cp-kafka:7.5.0
-   ```
+3. Image Kafka và Zookeeper lấy thẳng từ Docker Hub (`confluentinc/cp-zookeeper:7.5.0`, `confluentinc/cp-kafka:7.5.0`). Repo gốc kéo qua mirror `docker.arvancloud.ir`, nhưng mirror này thường trả lỗi 502 từ mạng ngoài Iran nên đã được bỏ.
 
 4. Build và khởi động:
 
@@ -374,15 +398,19 @@ Mở http://localhost:8050 sau khi stack chạy. Trang gồm:
 
 | Khối | Nội dung | API |
 |---|---|---|
-| Hàng KPI | Doanh thu ghi nhận, số học viên (kèm số mới trong 1 giờ), lượt đăng ký, bài học hoàn thành, tỷ lệ thi đạt, chứng chỉ | `/api/kpi` |
+| Hàng KPI | Số học viên, lượt đăng ký và tổng giá trị giao dịch mô phỏng (nhãn hiện tại là “Doanh thu ghi nhận”) | `/api/kpi` |
 | Học viên mới mỗi phút | Biểu đồ đường, chọn 30 phút, 60 phút, 3 giờ hoặc 12 giờ; rê chuột để xem từng phút; có bảng xem số liệu | `/api/students_timeline?minutes=60` |
+| Phân tích chi tiết | Tỷ lệ thi đạt tổng thể, chứng chỉ đã cấp, số bài học hoàn thành và các biểu đồ theo danh mục | `/api/kpi` và các API phân tích bên dưới |
 | Doanh thu theo danh mục | Cột ngang, sắp giảm dần | `/api/revenue_by_category` |
 | Top 10 khóa học | Cột ngang theo lượt đăng ký, kèm cấp độ | `/api/top_courses?limit=10` |
 | Phương thức thanh toán | Thanh chia phần theo tỷ lệ giao dịch và bảng số tiền | `/api/payment_methods` |
 | Tỷ lệ thi đạt theo danh mục | Cột ngang trên thang 0 đến 100% | `/api/pass_rate_by_category` |
-| Đăng ký gần nhất | 12 lượt đăng ký mới nhất | `/api/recent_enrollments?limit=12` |
+| Đăng ký mới nhất | 10 lượt đăng ký mới nhất | `/api/recent_enrollments?limit=10` |
+| Trạng thái pipeline | Sơ đồ luồng và độ mới của dữ liệu tại ClickHouse | `/api/pipeline` |
 
 Trang tự làm mới mỗi 5 giây (đổi được sang 15 giây, 1 phút hoặc tạm dừng), có chế độ sáng và tối theo hệ điều hành hoặc nút chuyển, và hiển thị giờ theo múi giờ của trình duyệt. Chấm trạng thái ở góc phải chuyển đỏ khi API không đọc được ClickHouse.
+
+Nút VI | EN trên thanh đầu trang đổi toàn bộ chữ, định dạng số và định dạng giờ giữa tiếng Việt và tiếng Anh. Lựa chọn được lưu trong trình duyệt. Muốn mở thẳng một ngôn ngữ thì thêm tham số vào link, ví dụ http://localhost:8050/?lang=en.
 
 Mọi truy vấn đều khử trùng lặp theo `uid` (`uniqExact`, `any(...) GROUP BY uid`), vì consumer ghi thêm một dòng cho mỗi sự kiện CDC. Nhờ vậy số liệu trên dashboard không bị đếm đôi kể cả khi Debezium chụp lại snapshot.
 
@@ -397,6 +425,98 @@ CLICKHOUSE_HOST=localhost uvicorn app:app --port 8050
 Biến môi trường của dashboard: `CLICKHOUSE_HOST` (mặc định `clickhouse`), `CLICKHOUSE_HTTP_PORT` (`8123`), `CLICKHOUSE_DB`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`. Tài liệu API tự sinh có ở http://localhost:8050/docs.
 
 ![Dashboard ở chế độ tối](docs/dashboard-dark.png)
+
+## Hỏi dữ liệu bằng AI
+
+Khối "Hỏi dữ liệu bằng AI" nằm ngay dưới hàng KPI của dashboard. Bạn gõ câu hỏi bằng tiếng Việt hoặc tiếng Anh, ví dụ "Doanh thu tuần này của từng danh mục?". Mô hình ngôn ngữ (mặc định OpenAI `gpt-5-mini`, có thể đổi sang Gemini) viết một câu SQL cho ClickHouse, máy chủ kiểm tra câu đó rồi mới chạy. Trang hiển thị kết quả thành một con số, biểu đồ cột, biểu đồ đường hoặc bảng, kèm lời giải thích ngắn và câu SQL đã dùng.
+
+```
+câu hỏi ──► registry.py ──► LLM    ──► sql_guard.py ──► ClickHouse ──► dashboard
+            (schema + 4 ví dụ   (JSON: sql,   (chặn ghi, chặn     (readonly=2,
+             gần nhất)           chart,        bảng lạ, cột cấm)   giới hạn 10 giây,
+                                 explanation)                      1000 dòng)
+                    ▲                               │
+                    └──── lỗi? gửi lại kèm thông báo lỗi, tối đa 2 lần ◄──┘
+```
+
+### Context registry
+
+[dashboard/ask/context_registry.yaml](dashboard/ask/context_registry.yaml) là tất cả những gì mô hình được biết về kho dữ liệu, gồm ba phần:
+
+- Mô tả từng bảng và từng cột bằng cả tiếng Việt lẫn tiếng Anh, kèm khóa nối như `course.category_uid → category.uid`.
+- Bảng thuật ngữ nghiệp vụ. "Doanh thu" là `sum(payment.amount)`, "học viên" là `users` có `role = 'student'`, "tuần này" là `>= toStartOfWeek(now())`, v.v. Registry cũng ghi rõ một bẫy của dữ liệu: trình sinh dữ liệu để mọi thanh toán ở trạng thái `pending`, nên lọc `status = 'paid'` sẽ cho ra doanh thu bằng 0.
+- Các quy tắc bắt buộc. Quan trọng nhất là phải khử trùng lặp theo `uid` trước khi đếm hay nối bảng, vì consumer ghi thêm một dòng cho mỗi sự kiện CDC.
+
+Cột `password`, `email` và `username` không có trong registry, nên chúng không bao giờ xuất hiện trong prompt.
+
+### Question templates
+
+[dashboard/ask/question_templates.yaml](dashboard/ask/question_templates.yaml) chứa 15 cặp câu hỏi và SQL đã kiểm chứng. Mỗi câu hỏi có bản tiếng Việt và tiếng Anh, kèm kiểu hiển thị. Templates được dùng ở ba chỗ:
+
+1. Làm ví dụ few-shot. Với mỗi câu hỏi, `registry.py` chọn 4 mẫu gần nhất theo mức trùng từ. Phép so khớp bỏ dấu tiếng Việt, nên "doanh thu" và "doanh thu" không dấu khớp nhau. Cách này không cần embedding hay vector database.
+2. Làm các nút gợi ý trên giao diện. Bấm vào là hỏi ngay.
+3. Làm đáp án chuẩn khi đo độ chính xác bằng `eval_ask.py`.
+
+Muốn mô hình trả lời tốt hơn một loại câu hỏi nào đó, cách hiệu quả nhất là thêm một template cho loại đó.
+
+### Các lớp an toàn
+
+SQL do mô hình sinh ra được coi là dữ liệu không đáng tin, nên phải qua hai lớp kiểm tra.
+
+[sql_guard.py](dashboard/ask/sql_guard.py) kiểm tra ở phía ứng dụng:
+
+- Chỉ nhận một câu `SELECT` hoặc `WITH ... SELECT`. Chặn dấu `;` giữa câu và chặn comment.
+- Chặn các từ khóa ghi hoặc hệ thống như `INSERT`, `ALTER`, `DROP`, `SYSTEM`, `SETTINGS`, `INTO OUTFILE`, `FORMAT`.
+- Chặn các table function có thể đọc ra ngoài, như `url()`, `file()`, `remote()`, `s3()`, `mysql()`.
+- Chỉ cho phép 10 bảng nghiệp vụ trong registry. Chặn schema `system` và `information_schema`, và chặn các cột cấm.
+
+Lớp thứ hai nằm ở phía ClickHouse. Mọi truy vấn sinh ra đều được chạy với `readonly=2`, `max_execution_time=10`, `max_result_rows=1000` và một giới hạn bộ nhớ. Vì vậy, kể cả khi có câu nào lọt qua guard, nó vẫn không ghi được gì và không làm treo máy chủ.
+
+Ngoài ra, `/api/ask` nhận câu hỏi dài tối đa 300 ký tự và giới hạn 20 câu mỗi phút. Có thể đổi giới hạn này bằng `ASK_RATE_PER_MINUTE`, để không vượt quota hoặc làm hóa đơn API tăng ngoài ý muốn.
+
+Về dữ liệu gửi ra ngoài: mỗi câu hỏi gửi tới OpenAI (hoặc Google nếu dùng Gemini) gồm phần mô tả schema, 4 ví dụ và chính câu hỏi. Kết quả truy vấn không bao giờ rời khỏi máy chủ, vì lời giải thích được mô hình viết trước khi truy vấn chạy.
+
+### Câu hỏi ngoài phạm vi
+
+Đây là một dạng RAG (retrieval-augmented generation). Trước khi gọi mô hình, hệ thống tra cứu context registry và các question template gần nhất rồi đưa chúng vào prompt. Nguồn tri thức duy nhất là dữ liệu LMS, nên mọi câu không hỏi về dữ liệu đó đều nhận cùng một câu trả lời: "Câu hỏi này nằm ngoài phạm vi dữ liệu LMS nên tôi không biết câu trả lời." Hệ thống không đoán và không trả lời bằng kiến thức chung của mô hình. Có ba lớp kiểm tra:
+
+1. Lọc theo từ khóa, không tốn lượt gọi API. Câu hỏi phải chứa ít nhất một từ trong `domain_keywords` của registry, như "học viên", "doanh thu", "khóa học", "student", "revenue". Phép so khớp bỏ dấu và chấp nhận số nhiều tiếng Anh. Câu "Hôm nay là thứ mấy?" hay "Thời tiết Hà Nội thế nào?" dừng ngay ở bước này.
+2. Mô hình tự đánh giá. Prompt yêu cầu mô hình đặt `in_scope = false` cho câu hỏi kiến thức chung, ngày giờ, tán gẫu, dữ liệu không có trong bảng, hoặc yêu cầu đọc dữ liệu cá nhân. Lớp này bắt được những câu lọt qua bước 1 chỉ vì tình cờ chứa một từ khóa.
+3. Guard bắt buộc câu SQL phải đọc ít nhất một bảng LMS. Câu như `SELECT toDayOfWeek(today())` vẫn trả lời được "hôm nay thứ mấy" nhưng không chạm vào dữ liệu nào, nên bị coi là ngoài phạm vi và không được chạy.
+
+Trường hợp ngoài phạm vi, API trả về `"status": "out_of_scope"`, và giao diện hiện câu trả lời chuẩn theo ngôn ngữ đang chọn.
+
+### Bật tính năng
+
+1. Tạo key OpenAI tại https://platform.openai.com/api-keys. Tài khoản cần có số dư hoặc phương thức thanh toán. Mỗi câu hỏi dùng khoảng vài nghìn token, nên với `gpt-5-mini` chi phí chỉ vài phần nghìn đô la.
+2. Điền vào `.env`:
+   ```
+   LLM_PROVIDER=openai
+   OPENAI_API_KEY=sk-...
+   OPENAI_MODEL=gpt-5-mini
+   ```
+   Muốn dùng Gemini thì đặt `LLM_PROVIDER=gemini` và điền `GEMINI_API_KEY` (key miễn phí tại https://aistudio.google.com/apikey). Lưu ý: `gemini-2.5-flash` không còn mở cho tài khoản mới, nên mặc định là `gemini-3.5-flash-lite`. Để trống `LLM_PROVIDER` thì hệ thống dùng OpenAI nếu có `OPENAI_API_KEY`, ngược lại dùng Gemini.
+3. Build lại dashboard: `docker compose up -d --build dashboard`. Huy hiệu ở góc khối chat hiện tên model đang dùng.
+
+Khi chưa có key, khối này chỉ hiện hướng dẫn, còn phần dashboard khác vẫn chạy bình thường.
+
+### Kiểm thử và đo độ chính xác
+
+```bash
+cd dashboard
+pip install -r requirements-dev.txt
+
+# Guard và templates, không cần Docker hay key
+pytest tests/test_sql_guard.py
+
+# Chạy mọi SQL mẫu trên ClickHouse thật (stack phải đang chạy)
+CLICKHOUSE_HOST=localhost pytest tests/test_templates.py
+
+# Đo độ chính xác của mô hình (cần key và stack đang chạy)
+OPENAI_API_KEY=... CLICKHOUSE_HOST=localhost python eval_ask.py --lang both
+```
+
+`eval_ask.py` hỏi mô hình lần lượt từng câu trong templates. Khi hỏi câu nào, template của chính câu đó được loại khỏi phần ví dụ, để đáp án không nằm sẵn trong prompt. Script so kết quả chạy SQL của mô hình với kết quả của SQL mẫu, bỏ qua tên cột và thứ tự dòng, rồi in ra execution accuracy, ví dụ `Execution accuracy: 26/30 (87%)`. Mỗi câu cách nhau 7 giây để không chạm giới hạn tốc độ của nhà cung cấp (đổi bằng `--sleep`).
 
 ## Kết nối Superset với ClickHouse
 
@@ -428,6 +548,11 @@ Sau đó thêm dataset từ các view `kpi_view`, `income_by_category_view`, `fa
 | ClickHouse | `CLICKHOUSE_DB`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` | `consumer.py` đang kết nối cứng tới `clickhouse:9000` bằng user `default` |
 | Superset | `SUPERSET_SECRET_KEY`, `SUPERSET_LOAD_EXAMPLES`, `SUPERSET_ENV` | |
 | Spark | `SPARK_MASTER_URL`, `SPARK_WORKER_MEMORY`, `SPARK_WORKER_CORES` | |
+| Hỏi dữ liệu bằng AI | `LLM_PROVIDER` | `openai` hoặc `gemini`; để trống thì tự chọn theo key có sẵn |
+| | `OPENAI_API_KEY`, `OPENAI_MODEL` | Mặc định `gpt-5-mini`; thiếu key thì tính năng tự tắt |
+| | `OPENAI_REASONING_EFFORT` | Mặc định `low` cho model gpt-5 để trả lời nhanh và rẻ |
+| | `GEMINI_API_KEY`, `GEMINI_MODEL` | Dự phòng, mặc định `gemini-3.5-flash-lite` |
+| | `ASK_RATE_PER_MINUTE` | Số câu hỏi tối đa mỗi phút, mặc định 20 |
 
 ## Giới hạn hiện tại và hướng mở rộng
 
@@ -444,6 +569,8 @@ Cột `exam_submission.instructor_check_date` luôn rỗng vì trình sinh dữ 
 Debezium đang theo dõi mọi bảng trong `lms_db`, kể cả các bảng metadata của Airflow, nên Kafka có thêm nhiều topic không dùng tới. Thêm `"table.include.list": "public.users,public.course,..."` vào `register-postgres.json` để chỉ giữ 10 bảng nghiệp vụ, hoặc tách Airflow sang database riêng.
 
 Trình sinh dữ liệu luôn cho học viên hoàn thành 100% bài học, chỉ làm bài thi đầu tiên và để thanh toán ở trạng thái `pending`. Thêm xác suất bỏ học, thanh toán thất bại hay học dở sẽ cho dashboard có dữ liệu sát thực tế hơn.
+
+Text-to-SQL chọn ví dụ few-shot bằng mức trùng từ, nên câu hỏi diễn đạt rất khác các template có thể nhận ví dụ kém liên quan. Thay bằng embedding (ví dụ `text-embedding-3-small` của OpenAI) sẽ chọn ví dụ sát nghĩa hơn khi số template tăng. Guard dùng regex chứ không dùng bộ phân tích cú pháp SQL, nên đôi khi nó từ chối nhầm một câu hợp lệ, ví dụ `EXTRACT(YEAR FROM ...)`. Khi đó mô hình nhận thông báo lỗi và thường tự viết lại cách khác. Lớp `readonly=2` phía ClickHouse vẫn là chốt chặn cuối cùng.
 
 Mật khẩu Postgres đang nằm trong `register-postgres.json` và các Dockerfile. Khi đưa lên môi trường thật nên chuyển sang biến môi trường hoặc secret manager, và dùng `FileConfigProvider` của Kafka Connect cho cấu hình connector.
 

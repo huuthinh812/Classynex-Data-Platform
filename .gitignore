@@ -6,3 +6,4 @@ airflow/logs/*
 !airflow/logs/.gitkeep
 .venv/
 .DS_Store
+.pytest_cache/
